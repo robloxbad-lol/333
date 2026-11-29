@@ -3,6 +3,367 @@
 -- V2.5. Visuals Tab -> MVSD Team ESP Integrated & Config Compatible
 -- ==========================================================
 
+-- [PrivateHub mobile fix] safe hook + on-screen error reporter (no console needed on phones)
+_G.__PHSafeHook = function(obj, name, fn)
+	if type(hookmetamethod) ~= "function" then
+		warn("[PrivateHub] hookmetamethod unsupported on this executor - hook skipped")
+		return nil
+	end
+	local ok, old = pcall(hookmetamethod, obj, name, fn)
+	if ok then return old end
+	warn("[PrivateHub] hookmetamethod failed: " .. tostring(old))
+	return nil
+end
+
+_G.__PHShowFatal = function(err)
+	pcall(function()
+		local parent
+		pcall(function() if gethui then parent = gethui() end end)
+		parent = parent or game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+		local old = parent:FindFirstChild("PH_FatalError")
+		if old then old:Destroy() end
+		local g = Instance.new("ScreenGui")
+		g.Name = "PH_FatalError"
+		g.ResetOnSpawn = false
+		g.DisplayOrder = 999999
+		g.IgnoreGuiInset = true
+		local l = Instance.new("TextLabel")
+		l.Size = UDim2.new(1, -20, 0, 160)
+		l.Position = UDim2.new(0, 10, 0, 10)
+		l.BackgroundColor3 = Color3.fromRGB(40, 0, 0)
+		l.TextColor3 = Color3.fromRGB(255, 200, 200)
+		l.TextWrapped = true
+		l.TextXAlignment = Enum.TextXAlignment.Left
+		l.TextYAlignment = Enum.TextYAlignment.Top
+		l.TextSize = 14
+		l.Text = "PrivateHub error (screenshot this):\n" .. tostring(err)
+		l.Parent = g
+		g.Parent = parent
+	end)
+	warn("[PrivateHub] FATAL: " .. tostring(err))
+end
+
+-- [PrivateHub] Overlap fixer: after the GUI is built, push down any full-width controls/sections that
+-- overlap the one above them, then grow the parent so nothing is cut off. Hidden popups are ignored.
+_G.__PHFixOverlaps = function(root)
+	local GUIC = {Frame=true, TextButton=true, TextLabel=true, TextBox=true, ImageButton=true, ImageLabel=true, ScrollingFrame=true}
+	local NOMINAL_W = 540
+	local fixedCount = 0
+
+	local function fix(container)
+		local kids = container:GetChildren()
+		local managed = false
+		for _, k in ipairs(kids) do
+			local cn = k.ClassName
+			if cn == "UIListLayout" or cn == "UIGridLayout" or cn == "UITableLayout" or cn == "UIPageLayout" then managed = true end
+		end
+		for _, k in ipairs(kids) do
+			if GUIC[k.ClassName] then fix(k) end
+		end
+		if managed then return end
+
+		local okc, errc = pcall(function()
+		local items = {}
+		for _, k in ipairs(kids) do
+			if GUIC[k.ClassName] and k.Visible ~= false then
+				local p, sz, ap = k.Position, k.Size, k.AnchorPoint
+				if p.Y.Scale == 0 and sz.Y.Scale == 0 and sz.Y.Offset > 3 and ap.Y == 0 and ap.X == 0 then
+					items[#items + 1] = {
+						obj = k,
+						x = p.X.Scale * NOMINAL_W + p.X.Offset,
+						w = sz.X.Scale * NOMINAL_W + sz.X.Offset,
+						y = p.Y.Offset,
+						h = sz.Y.Offset,
+					}
+				end
+			end
+		end
+		if #items < 2 then return end
+		table.sort(items, function(a, b) return a.y < b.y end)
+
+		-- a label that runs a few pixels into the control to its right: shorten the label
+		for i = 1, #items do
+			for j = 1, #items do
+				local a, b = items[i], items[j]
+				if i ~= j and a.obj.ClassName == "TextLabel" and a.x < b.x then
+					local ox = (a.x + a.w) - b.x
+					local oy = math.min(a.y + a.h, b.y + b.h) - math.max(a.y, b.y)
+					local sz = a.obj.Size
+					if ox > 0 and ox <= 16 and oy > 3 and sz.X.Scale == 0 then
+						a.obj.Size = UDim2.new(0, sz.X.Offset - ox - 2, sz.Y.Scale, sz.Y.Offset)
+						a.w = a.w - ox - 2
+					end
+				end
+			end
+		end
+
+		local moved = false
+		for i = 2, #items do
+			local cur = items[i]
+			for j = 1, i - 1 do
+				local prev = items[j]
+				local ox = math.min(cur.x + cur.w, prev.x + prev.w) - math.max(cur.x, prev.x)
+				local narrow = math.min(cur.w, prev.w)
+				local oy = (prev.y + prev.h) - cur.y
+				local contains = (cur.y >= prev.y - 2 and cur.y + cur.h <= prev.y + prev.h + 2)
+					or (prev.y >= cur.y - 2 and prev.y + prev.h <= cur.y + cur.h + 2)
+				if narrow > 0 and ox >= narrow * 0.6 and oy > 3 and not contains then
+					cur.y = cur.y + oy + 4
+					moved = true
+				end
+			end
+		end
+
+		if moved then
+			local bottom = 0
+			for _, it in ipairs(items) do
+				local p = it.obj.Position
+				if p.Y.Offset ~= it.y then
+					it.obj.Position = UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale, it.y)
+					fixedCount = fixedCount + 1
+				end
+				bottom = math.max(bottom, it.y + it.h)
+			end
+			local cn = container.ClassName
+			if cn == "ScrollingFrame" then
+				local cs = container.CanvasSize
+				if cs.Y.Scale == 0 and cs.Y.Offset < bottom + 20 then
+					container.CanvasSize = UDim2.new(cs.X.Scale, cs.X.Offset, 0, bottom + 20)
+				end
+			elseif cn == "Frame" then
+				local sz = container.Size
+				if sz.Y.Scale == 0 and sz.Y.Offset < bottom + 8 then
+					container.Size = UDim2.new(sz.X.Scale, sz.X.Offset, 0, bottom + 8)
+				end
+			end
+		end
+		end)
+		if not okc then warn("[PrivateHub] overlap fixer skipped one container: " .. tostring(errc)) end
+	end
+
+	local ok, err = pcall(fix, root)
+	if not ok then warn("[PrivateHub] overlap fixer failed: " .. tostring(err)) end
+	return fixedCount
+end
+
+-- [PrivateHub] Yes/No confirmation dialog (used by the config Delete buttons)
+_G.__PHConfirm = function(message, onYes)
+	local parent
+	pcall(function() if gethui then parent = gethui() end end)
+	if not parent then pcall(function() parent = game:GetService("CoreGui") end) end
+	if not parent then parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui") end
+	local old = parent:FindFirstChild("PH_ConfirmDialog")
+	if old then old:Destroy() end
+
+	local g = Instance.new("ScreenGui")
+	g.Name = "PH_ConfirmDialog"
+	g.ResetOnSpawn = false
+	g.IgnoreGuiInset = true
+	g.DisplayOrder = 2147483001
+	g.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+	local dim = Instance.new("TextButton") -- blocks taps behind the dialog
+	dim.Size = UDim2.new(1, 0, 1, 0)
+	dim.BackgroundColor3 = Color3.new(0, 0, 0)
+	dim.BackgroundTransparency = 0.5
+	dim.BorderSizePixel = 0
+	dim.Text = ""
+	dim.AutoButtonColor = false
+	dim.Parent = g
+
+	local box = Instance.new("Frame")
+	box.AnchorPoint = Vector2.new(0.5, 0.5)
+	box.Position = UDim2.new(0.5, 0, 0.5, 0)
+	box.Size = UDim2.new(0, 300, 0, 150)
+	box.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+	box.BorderSizePixel = 0
+	box.Parent = dim
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, -20, 0, 80)
+	label.Position = UDim2.new(0, 10, 0, 10)
+	label.BackgroundTransparency = 1
+	label.TextWrapped = true
+	label.TextColor3 = Color3.fromRGB(240, 240, 245)
+	label.TextSize = 16
+	label.Font = Enum.Font.GothamMedium
+	label.Text = tostring(message)
+	label.Parent = box
+
+	local function makeBtn(text, xScale, color, cb)
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(0.5, -15, 0, 38)
+		b.Position = UDim2.new(xScale, xScale == 0 and 10 or 5, 1, -50)
+		b.BackgroundColor3 = color
+		b.BorderSizePixel = 0
+		b.Text = text
+		b.TextColor3 = Color3.new(1, 1, 1)
+		b.TextSize = 16
+		b.Font = Enum.Font.GothamBold
+		b.Parent = box
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+		b.MouseButton1Click:Connect(function()
+			g:Destroy()
+			if cb then cb() end
+		end)
+	end
+	makeBtn("Yes", 0, Color3.fromRGB(170, 60, 65), function()
+		local ok, err = pcall(onYes)
+		if not ok then warn("[PrivateHub] confirm action failed: " .. tostring(err)) end
+	end)
+	makeBtn("No", 0.5, Color3.fromRGB(70, 70, 78), nil)
+
+	g.Parent = parent
+end
+
+-- [PrivateHub mobile fix] On touch-only devices the "mouse position" is just the last tap,
+-- which made the crosshair / FOV jump around. Use the screen center there; PC is unchanged.
+_G.__PHGetAimPos = function()
+	local UIS = game:GetService("UserInputService")
+	if UIS.TouchEnabled and not UIS.KeyboardEnabled then
+		local cam = workspace.CurrentCamera
+		if cam then
+			local vs = cam.ViewportSize
+			return Vector2.new(vs.X / 2, vs.Y / 2)
+		end
+	end
+	return UIS:GetMouseLocation()
+end
+
+-- [PrivateHub mobile fix] Drawing replacement built from normal GUI objects.
+-- Many mobile executors have a fake/no-op Drawing library, so ESP and the FOV circle draw nothing.
+-- On touch-only devices we draw with Frames/TextLabels instead.
+local Drawing = (function()
+	local UIS = game:GetService("UserInputService")
+	local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled
+	if not (isMobile or _G.__PHForceDrawingShim) then
+		return Drawing
+	end
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "PH_DrawingShim"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 2147483000
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	local parented = pcall(function()
+		if gethui then gui.Parent = gethui() else error("no gethui") end
+	end)
+	if not parented or not gui.Parent then
+		parented = pcall(function() gui.Parent = game:GetService("CoreGui") end)
+	end
+	if not parented or not gui.Parent then
+		gui.Parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+	end
+
+	local Shim = {Fonts = {UI = 0, System = 1, Plex = 2, Monospace = 3}}
+
+	local function newDrawing(kind)
+		local props = {
+			Visible = false, Transparency = 1, Color = Color3.new(1, 1, 1), Thickness = 1,
+			Filled = false, Radius = 0, Text = "", Center = false, Outline = false,
+			Size = (kind == "Text") and 14 or Vector2.new(0, 0),
+			Position = Vector2.new(0, 0), From = Vector2.new(0, 0), To = Vector2.new(0, 0),
+		}
+		local inst, stroke
+		if kind == "Text" then
+			inst = Instance.new("TextLabel")
+			inst.BackgroundTransparency = 1
+			inst.TextWrapped = false
+			inst.Font = Enum.Font.Code
+		else
+			inst = Instance.new("Frame")
+			inst.BorderSizePixel = 0
+			if kind == "Circle" then
+				local corner = Instance.new("UICorner")
+				corner.CornerRadius = UDim.new(1, 0)
+				corner.Parent = inst
+			end
+			if kind ~= "Line" then
+				stroke = Instance.new("UIStroke")
+				stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				stroke.Parent = inst
+			end
+		end
+		inst.Visible = false
+		inst.Parent = gui
+
+		local removed = false
+		local function update()
+			if removed then return end
+			inst.Visible = props.Visible and true or false
+			if not props.Visible then return end
+			local alpha = 1 - (props.Transparency or 1)
+			if kind == "Circle" then
+				local d = (props.Radius or 0) * 2
+				inst.AnchorPoint = Vector2.new(0.5, 0.5)
+				inst.Position = UDim2.fromOffset(props.Position.X, props.Position.Y)
+				inst.Size = UDim2.fromOffset(d, d)
+				inst.BackgroundColor3 = props.Color
+				inst.BackgroundTransparency = props.Filled and alpha or 1
+				stroke.Color = props.Color
+				stroke.Thickness = props.Thickness or 1
+				stroke.Transparency = alpha
+			elseif kind == "Square" then
+				inst.AnchorPoint = Vector2.new(0, 0)
+				inst.Position = UDim2.fromOffset(props.Position.X, props.Position.Y)
+				inst.Size = UDim2.fromOffset(props.Size.X, props.Size.Y)
+				inst.BackgroundColor3 = props.Color
+				inst.BackgroundTransparency = props.Filled and alpha or 1
+				stroke.Color = props.Color
+				stroke.Thickness = props.Thickness or 1
+				stroke.Transparency = alpha
+			elseif kind == "Line" then
+				local dx = props.To.X - props.From.X
+				local dy = props.To.Y - props.From.Y
+				local len = math.sqrt(dx * dx + dy * dy)
+				inst.AnchorPoint = Vector2.new(0.5, 0.5)
+				inst.Position = UDim2.fromOffset((props.From.X + props.To.X) / 2, (props.From.Y + props.To.Y) / 2)
+				inst.Size = UDim2.fromOffset(len, props.Thickness or 1)
+				inst.Rotation = math.deg(math.atan2(dy, dx))
+				inst.BackgroundColor3 = props.Color
+				inst.BackgroundTransparency = alpha
+			else -- Text
+				local sz = (type(props.Size) == "number") and props.Size or 14
+				inst.Size = UDim2.fromOffset(300, sz + 4)
+				inst.AnchorPoint = Vector2.new(props.Center and 0.5 or 0, 0)
+				inst.Position = UDim2.fromOffset(props.Position.X, props.Position.Y)
+				inst.Text = tostring(props.Text or "")
+				inst.TextSize = sz
+				inst.TextColor3 = props.Color
+				inst.TextTransparency = alpha
+				inst.TextStrokeTransparency = props.Outline and 0 or 1
+				inst.TextXAlignment = props.Center and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
+			end
+		end
+
+		local obj = {}
+		setmetatable(obj, {
+			__index = function(_, k)
+				if k == "Remove" or k == "Destroy" then
+					return function()
+						removed = true
+						pcall(function() inst:Destroy() end)
+					end
+				end
+				return props[k]
+			end,
+			__newindex = function(_, k, v)
+				props[k] = v
+				update()
+			end,
+		})
+		return obj
+	end
+
+	Shim.new = function(kind)
+		return newDrawing(kind)
+	end
+	return Shim
+end)()
+
+local __PH_ok, __PH_err = xpcall(function()
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -15,26 +376,11 @@ local Workspace = game:GetService("Workspace")
 local CollectionService = game:GetService("CollectionService")
 local Stats = game:GetService("Stats")
 
--- Executorによっては注入直後にLocalPlayer/PlayerGuiがまだ生成されていない。
--- 取得前にnil参照で停止しないよう、準備完了まで待機する。
 local LocalPlayer = Players.LocalPlayer
-while not LocalPlayer do
-    task.wait(0.1)
-    LocalPlayer = Players.LocalPlayer
-end
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 
-local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-while not playerGui do
-    playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if not playerGui then task.wait(0.1) end
-end
-
--- 前回実行分をPlayerGui/CoreGuiの両方から除去する。
-for _, guiRoot in ipairs({playerGui, game:GetService("CoreGui")}) do
-    pcall(function()
-        local oldGui = guiRoot:FindFirstChild("PraveteHubGUI")
-        if oldGui then oldGui:Destroy() end
-    end)
+if playerGui:FindFirstChild("PraveteHubGUI") then
+	playerGui.PraveteHubGUI:Destroy()
 end
 -- ==========================================================
 -- PrivateHub Teleport Auto Reload (重複起動防止版)
@@ -482,48 +828,19 @@ local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "PraveteHubGUI"
 screenGui.ResetOnSpawn = false
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-screenGui.DisplayOrder = 10000
-screenGui.IgnoreGuiInset = true
-screenGui.Enabled = true
--- CoreGuiを利用できるExecutorではそちらを優先し、拒否された場合はPlayerGuiへ配置。
-local screenGuiParented = pcall(function()
-    screenGui.Parent = game:GetService("CoreGui")
-end)
-if not screenGuiParented or not screenGui.Parent then
-    local playerParented = pcall(function()
-        screenGui.Parent = playerGui
-    end)
-    if not playerParented or not screenGui.Parent then
-        warn("[Private Hub] GUIをCoreGui/PlayerGuiへ配置できませんでした。ExecutorのGUI権限を確認してください。")
-        error("Private Hub: ScreenGui parent failed")
-    end
-end
+screenGui.Parent = playerGui
 
--- カーソル用GUI。モバイルExecutorではCoreGuiへの親設定が拒否される
--- 場合があるため、失敗時はPlayerGuiへフォールバックして本体の起動を止めない。
+-- カーソル用の独立したScreenGui
 local CursorGui = Instance.new("ScreenGui")
+do
+	local okCore = pcall(function() CursorGui.Parent = game:GetService("CoreGui") end)
+	if not okCore or CursorGui.Parent == nil then CursorGui.Parent = playerGui end
+end
 CursorGui.Name = "MVSD_Perfect_Crosshair_v3"
 CursorGui.DisplayOrder = 99999
 CursorGui.ResetOnSpawn = false
-CursorGui.IgnoreGuiInset = true
+CursorGui.IgnoreGuiInset = true 
 CursorGui.Enabled = false
-local cursorParented = pcall(function()
-    CursorGui.Parent = game:GetService("CoreGui")
-end)
-if not cursorParented then
-    pcall(function()
-        CursorGui.Parent = playerGui
-    end)
-end
-if not CursorGui.Parent then
-    CursorGui:Destroy()
-    CursorGui = Instance.new("ScreenGui")
-    CursorGui.Name = "MVSD_Perfect_Crosshair_v3"
-    CursorGui.ResetOnSpawn = false
-    CursorGui.IgnoreGuiInset = true
-    CursorGui.Enabled = false
-    CursorGui.Parent = playerGui
-end
 
 local CursorCenter = Instance.new("Frame", CursorGui)
 CursorCenter.Size = UDim2.new(0, 0, 0, 0)
@@ -787,77 +1104,28 @@ local isGuiOpen = false
 _G.__PrivateHubGuiOpenState = false
 local function setGuiOpen(open)
 	isGuiOpen = open
-    _G.__PrivateHubGuiOpenState = open == true
-	if open then
-		-- Never show the old detached decorative frames.
+	_G.__PrivateHubGuiOpenState = open == true
+	-- [mobile fix] no tween / no hide-and-reshow of children: show or hide directly.
+	pcall(function()
 		outerGlow.Visible = false
 		outerBorder.Visible = false
+	end)
+	if open then
+		pcall(function() if _G.__PHApplyGuiLayout then _G.__PHApplyGuiLayout() end end)
+		mainFrame.BackgroundTransparency = 0
 		mainFrame.Visible = true
-        if _G.__PHApplyGuiLayout then _G.__PHApplyGuiLayout() end
-        local baseW, baseH = getPrivateHubBaseSize()
-        mainFrame.Size = UDim2.fromOffset(baseW * 0.90, baseH * 0.90)
-        mainFrame.BackgroundTransparency = 1
-
-		for _, child in ipairs(mainFrame:GetChildren()) do
-			if child:IsA("GuiObject") and child.Name ~= "PaletteFrame" then
-				child.Visible = false
-			end
-		end
-
-        local baseW, baseH = getPrivateHubBaseSize()
-        local tween = TweenService:Create(mainFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
-            Size = UDim2.fromOffset(baseW, baseH),
-            BackgroundTransparency = 0
-        })
-		tween:Play()
-		tween.Completed:Connect(function()
-			for _, child in ipairs(mainFrame:GetChildren()) do
-				if child:IsA("GuiObject") and child.Name ~= "PaletteFrame" then
-					child.Visible = true
-				end
-			end
-		end)
 	else
-        local baseW, baseH = getPrivateHubBaseSize()
-        local tween = TweenService:Create(mainFrame, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-            Size = UDim2.fromOffset(baseW * 0.90, baseH * 0.90),
-            BackgroundTransparency = 1
-        })
-		tween:Play()
-		tween.Completed:Connect(function()
-			outerGlow.Visible = false
-			outerBorder.Visible = false
-			mainFrame.Visible = false
-            if _G.__PHApplyGuiLayout then _G.__PHApplyGuiLayout() end
-            mainFrame.BackgroundTransparency = 0
-		end)
+		mainFrame.Visible = false
 	end
 end
 
 local toggleIconBtn = Instance.new("ImageButton")
 toggleIconBtn.Name = "ToggleIconButton"
-toggleIconBtn.Size = UserInputService.TouchEnabled and UDim2.fromOffset(68, 68) or UDim2.fromOffset(58, 58)
-toggleIconBtn.Position = UserInputService.TouchEnabled and UDim2.new(0, 12, 0.5, -34) or UDim2.new(0, 14, 0.5, -29)
-toggleIconBtn.AnchorPoint = Vector2.new(0, 0)
-toggleIconBtn.Active = true
-toggleIconBtn.AutoButtonColor = true
-toggleIconBtn.Selectable = true
-toggleIconBtn.ZIndex = 10000
+toggleIconBtn.Size = UDim2.new(0, 45, 0, 45)
+toggleIconBtn.Position = UDim2.new(0, 20, 0.5, -22.5)
 toggleIconBtn.BackgroundColor3 = Color3.fromRGB(20, 20, 23)
 toggleIconBtn.BorderSizePixel = 0
 toggleIconBtn.Parent = screenGui
-local toggleFallbackText = Instance.new("TextLabel")
-toggleFallbackText.Name = "FallbackText"
-toggleFallbackText.BackgroundTransparency = 1
-toggleFallbackText.Size = UDim2.fromScale(1, 1)
-toggleFallbackText.Position = UDim2.fromScale(0, 0)
-toggleFallbackText.Text = "PH"
-toggleFallbackText.Font = Enum.Font.GothamBold
-toggleFallbackText.TextSize = 17
-toggleFallbackText.TextColor3 = Color3.fromRGB(255, 255, 255)
-toggleFallbackText.TextStrokeTransparency = 0.5
-toggleFallbackText.ZIndex = 10001
-toggleFallbackText.Parent = toggleIconBtn
 Instance.new("UICorner", toggleIconBtn).CornerRadius = UDim.new(0, 8)
 addStroke(toggleIconBtn, Color3.fromRGB(80, 80, 85), 0, 1)
 
@@ -908,7 +1176,7 @@ UserInputService.InputChanged:Connect(function(input)
 	end
 end)
 
-toggleIconBtn.Activated:Connect(function()
+toggleIconBtn.MouseButton1Click:Connect(function()
 	if not iconDragging then
 		setGuiOpen(not isGuiOpen)
 	end
@@ -1138,11 +1406,42 @@ local function setUnlockMovementEnabled(enabled)
     end
 end
 
+-- Invisibility は元のスキン透明度を保存して復元する。
+-- Headless / Korblox / アクセサリー等、元から透明なパーツを
+-- CONFIGロード時に一律0へ戻してスキンを壊さないようにする。
+local invisibilityOriginalTransparency = {}
+
 local function setCharacterTransparency(character, transparency)
+    if not character then return end
+
     for _, descendant in ipairs(character:GetDescendants()) do
         if descendant:IsA("BasePart") or descendant:IsA("Decal") then
-            descendant.Transparency = transparency
+            if transparency == 0.5 then
+                if invisibilityOriginalTransparency[descendant] == nil then
+                    invisibilityOriginalTransparency[descendant] = descendant.Transparency
+                end
+                descendant.Transparency = 0.5
+            elseif transparency == 0 then
+                local original = invisibilityOriginalTransparency[descendant]
+                if original ~= nil then
+                    descendant.Transparency = original
+                    invisibilityOriginalTransparency[descendant] = nil
+                end
+            else
+                descendant.Transparency = transparency
+            end
         end
+    end
+end
+
+local function restoreInvisibilityTransparency()
+    for instance, original in pairs(invisibilityOriginalTransparency) do
+        pcall(function()
+            if instance and instance.Parent then
+                instance.Transparency = original
+            end
+        end)
+        invisibilityOriginalTransparency[instance] = nil
     end
 end
 
@@ -1161,9 +1460,9 @@ local function clearInvisibility()
         end
     end
 
-    if LocalPlayer.Character then
-        setCharacterTransparency(LocalPlayer.Character, 0)
-    end
+    -- 現在のCharacter全体を透明度0にするのではなく、
+    -- Invisibility開始前に記録した値だけを正確に戻す。
+    restoreInvisibilityTransparency()
 end
 
 local function setInvisibilityEnabled(enabled)
@@ -1391,7 +1690,8 @@ RunService.Heartbeat:Connect(function(dt)
             p.CanTouch = false
             p.CanQuery = false
             p.Anchored = true
-            local pos = hrp.Position + Vector3.new(math.random(-60,60), math.random(35,50), math.random(-60,60))
+            local snowRange = tonumber(ws.SnowRange) or 130
+            local pos = hrp.Position + Vector3.new(math.random(-snowRange,snowRange), math.random(35,50), math.random(-snowRange,snowRange))
             p.Position = pos
             p.Parent = workspace
             table.insert(ws.Snowflakes, {Part=p, CurrentPos=pos, FallSpeed=(math.random(4,7)/10)*(tonumber(ws.SnowSpeed) or 1), WindSpeedX=(math.random(1,4)/10)*(tonumber(ws.SnowWind) or 1), WindSpeedZ=(math.random(1,4)/10)*(tonumber(ws.SnowWind) or 1), DriftRange=math.random(30,50)/10, RandomOffset=math.random()*100, LifeTime=0})
@@ -1506,9 +1806,31 @@ local function createSliderRow(parent, text, minVal, maxVal, defaultVal, yPos, c
 	valLbl.TextXAlignment = Enum.TextXAlignment.Right
 	valLbl.Parent = row
 
+	-- [mobile] numeric input box + thicker slider track (easy to hit with a finger)
+	local sliderIsMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+	local numBox = nil
+	if sliderIsMobile then
+		valLbl.Visible = false
+		numBox = Instance.new("TextBox")
+		numBox.Name = "SliderNumberBox"
+		numBox.Size = UDim2.new(0, 70, 0, 22)
+		numBox.Position = UDim2.new(1, -70, 0, -1)
+		numBox.BackgroundColor3 = Color3.fromRGB(25, 25, 28)
+		numBox.BorderSizePixel = 0
+		numBox.Font = FONT_MAIN
+		numBox.Text = tostring(defaultVal)
+		numBox.PlaceholderText = tostring(minVal) .. "-" .. tostring(maxVal)
+		numBox.TextColor3 = Color3.fromRGB(235, 235, 240)
+		numBox.TextSize = 13
+		numBox.ClearTextOnFocus = true
+		numBox.Parent = row
+		Instance.new("UICorner", numBox).CornerRadius = UDim.new(0, 4)
+		addStroke(numBox, Color3.fromRGB(210, 140, 180), 0.4, 1)
+	end
+
 	local track = Instance.new("Frame")
-	track.Size = UDim2.new(1, 0, 0, 6)
-	track.Position = UDim2.new(0, 0, 0, 28)
+	track.Size = UDim2.new(1, 0, 0, sliderIsMobile and 14 or 6)
+	track.Position = UDim2.new(0, 0, 0, sliderIsMobile and 24 or 28)
 	track.BackgroundColor3 = Color3.fromRGB(25, 25, 28)
 	track.BorderSizePixel = 0
 	track.Parent = row
@@ -1533,7 +1855,19 @@ local function createSliderRow(parent, text, minVal, maxVal, defaultVal, yPos, c
 			valLbl.Text = string.format("%.1f", currentVal)
 		end
 		fill.Size = UDim2.new((currentVal - minVal) / (maxVal - minVal), 0, 1, 0)
+		if numBox then numBox.Text = valLbl.Text end
 		callback(currentVal)
+	end
+
+	if numBox then
+		numBox.FocusLost:Connect(function()
+			local n = tonumber(numBox.Text)
+			if n then
+				setValue(n)
+			else
+				numBox.Text = valLbl.Text
+			end
+		end)
 	end
 
 	local draggingSlider = false
@@ -2569,6 +2903,7 @@ do
         makeCharacterConfigButton("DELETE", 0.03, 0.30, function()
             local name = characterConfigSelectedName ~= "" and characterConfigSelectedName or (characterConfigActiveName ~= "" and characterConfigActiveName or characterConfigNameBox.Text)
             if name == "" or not delfile then return end
+            _G.__PHConfirm("Delete \"" .. name .. "\"?", function()
             pcall(function() delfile(characterConfigFolder .. "/" .. name .. ".txt") end)
             if characterConfigActiveName == name then
                 characterConfigActiveName = ""
@@ -2581,6 +2916,7 @@ do
             end
             characterConfigRefreshList()
             showNotification("Character Config", "Deleted: " .. name)
+            end)
         end, Color3.fromRGB(105, 45, 48))
 
         makeCharacterConfigButton("REFRESH", 0.35, 0.30, characterConfigRefreshList)
@@ -3145,7 +3481,7 @@ do
                         local counts = padCounts(ring)
                         local minIndex, minCount, maxCount, total = nil, math.huge, -1, 0
                         for index, count in ipairs(counts) do
-                            total += count
+                            total = total + count
                             if count < minCount then minCount, minIndex = count, index end
                             if count > maxCount then maxCount = count end
                         end
@@ -3419,10 +3755,10 @@ task.spawn(function()
             if forward.Magnitude > 0 then forward = forward.Unit end
             if right.Magnitude > 0 then right = right.Unit end
             local move = Vector3.zero
-            if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += forward end
-            if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= forward end
-            if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += right end
-            if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= right end
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then move = move + forward end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then move = move - forward end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then move = move + right end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then move = move - right end
             if move.Magnitude > 1 then move = move.Unit end
             activeHumanoid:Move(move, false)
             activeHumanoid.Jump = UserInputService:IsKeyDown(Enum.KeyCode.Space)
@@ -4403,7 +4739,7 @@ do
         local nearestDistance = 105
         local camera = Workspace.CurrentCamera
         if camera then
-            local mousePos = UserInputService:GetMouseLocation()
+            local mousePos = _G.__PHGetAimPos()
             for _, candidate in ipairs(Players:GetPlayers()) do
                 if candidate ~= LocalPlayer and candidate.Character then
                     local root = candidate.Character:FindFirstChild("HumanoidRootPart") or candidate.Character:FindFirstChild("Head")
@@ -5222,7 +5558,7 @@ RunService.RenderStepped:Connect(function()
 		return
 	end
 	
-	local mousePos = UserInputService:GetMouseLocation()
+	local mousePos = _G.__PHGetAimPos()
 	CursorCenter.Position = UDim2.new(0, mousePos.X, 0, mousePos.Y)
 	
 	local time = os.clock()
@@ -5534,41 +5870,59 @@ _G.__PHGunColorTracer = function(startPos, endPos)
 end
 
 -- 既存の Aimbot 用 __namecall hook と競合しないよう、GUNcolor は一度だけ登録。
-if not _G.__PHGunColorHookInstalled
-    and type(hookmetamethod) == "function"
-    and type(getnamecallmethod) == "function" then
-    _G.__PHGunColorOldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+if not _G.__PHGunColorHookInstalled then
+    _G.__PHGunColorHookInstalled = true
+    _G.__PHGunColorOldNamecall = _G.__PHSafeHook(game, "__namecall", function(self, ...)
         local method = getnamecallmethod()
         local st = _G.__PHGunColorState
         local remote = _G.__PHGunColorShootRemote
 
         if st and st.Enabled and remote and self == remote and (method == "FireServer" or method == "fireServer") then
             local args = {...}
-            local hitPos = nil
-            for _, value in ipairs(args) do
-                if typeof(value) == "Vector3" and value.Magnitude > 0 then hitPos = value break end
+            local arg1, arg2, arg4 = args[1], args[2], args[4]
+            local startPos, hitPos
+
+            -- Rage Kill は (myPos, targetPos, targetPart, targetPos) の順で送る。
+            -- 最初の Vector3 を終点にすると myPos が終点扱いになり、弾道が逆/不自然になる。
+            if typeof(arg1) == "Vector3" and typeof(arg2) == "Vector3" then
+                if (arg1 - arg2).Magnitude > 0.05 then
+                    startPos = arg1
+                end
+                if typeof(arg4) == "Vector3" and (arg4 - arg2).Magnitude < 0.1 then
+                    hitPos = arg4
+                else
+                    hitPos = arg2
+                end
+            else
+                -- Auto Shot など通常の発射引数では最初に見つかった Vector3 を終点として扱う。
+                for _, value in ipairs(args) do
+                    if typeof(value) == "Vector3" and value.Magnitude > 0 then
+                        hitPos = value
+                        break
+                    end
+                end
             end
+
             local now = tick()
             if typeof(hitPos) == "Vector3" and hitPos.Magnitude > 0 and (now - (st.LastShot or 0)) > 0.05 then
                 st.LastShot = now
                 task.spawn(function()
-                    local character = LocalPlayer and LocalPlayer.Character
-                    local head = character and character:FindFirstChild("Head")
-                    if head then
-                        _G.__PHGunColorTracer(head.Position, hitPos)
+                    local tracerStart = startPos
+                    if typeof(tracerStart) ~= "Vector3" then
+                        local character = LocalPlayer and LocalPlayer.Character
+                        local head = character and character:FindFirstChild("Head")
+                        tracerStart = head and head.Position
+                    end
+                    if typeof(tracerStart) == "Vector3" then
+                        _G.__PHGunColorTracer(tracerStart, hitPos)
                         _G.__PHGunColorPlaySound()
                     end
                 end)
             end
         end
 
-        if type(_G.__PHGunColorOldNamecall) == "function" then
-            return _G.__PHGunColorOldNamecall(self, ...)
-        end
+        return _G.__PHGunColorOldNamecall(self, ...)
     end)
-    _G.__PHGunColorHookInstalled = true
-else
-    warn("[Private Hub] hookmetamethod unavailable; GUN color hook is disabled.")
 end
 
 _G.__PHGunColorShootRemote = _G.__PHGunColorShootRemote or (ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("ShootGun"))
@@ -5733,7 +6087,7 @@ end
 
 local function getAutoShotTarget()
     local target, closestDist = nil, FOV_RADIUS
-    local mousePos = UserInputService:GetMouseLocation()
+    local mousePos = _G.__PHGetAimPos()
     local myTeamName = GetPlayerTeam(LocalPlayer):lower()
 
     -- ESPと完全に同じ Team1 / Team2 + Workspace 判定
@@ -5804,7 +6158,7 @@ _G.__PrivateHubTextColor = _G.__PrivateHubTextColor or Color3.fromRGB(255, 255, 
 RunService.RenderStepped:Connect(function()
 	if fov_circle and target_text then
 		if SilentAimEnabled then
-			local mouseLoc = UserInputService:GetMouseLocation()
+			local mouseLoc = _G.__PHGetAimPos()
             local target = getClosestToMouse()
             local fovCenter = mouseLoc
             if AutoTargetEnabled and target and target.Character then
@@ -5872,8 +6226,7 @@ RunService.RenderStepped:Connect(function()
 end)
 
 _G.__PHHooked = nil
-if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
-_G.__PHHooked = hookmetamethod(game, "__namecall", function(self, ...)
+_G.__PHHooked = _G.__PHSafeHook(game, "__namecall", function(self, ...)
 	local args = {...}
 	local method = getnamecallmethod()
 
@@ -5885,13 +6238,8 @@ _G.__PHHooked = hookmetamethod(game, "__namecall", function(self, ...)
 			return self.FireServer(self, pos, pos, root, pos)
 		end
 	end
-	if type(_G.__PHHooked) == "function" then
-		return _G.__PHHooked(self, ...)
-	end
+	return _G.__PHHooked(self, ...)
 end)
-else
-	warn("[Private Hub] hookmetamethod unavailable; hook-based aim features are disabled.")
-end
 
 UserInputService.InputBegan:Connect(function(input, processed)
 	if not processed and SilentAimEnabled and not AimbotEnabled and input.UserInputType == Enum.UserInputType.MouseButton1 then
@@ -7071,7 +7419,9 @@ end)
 
 btnDelete.MouseButton1Click:Connect(function()
 	if Config_selectedConfigName == "" then return end
-	local Config_filePath = Config_subFolderPath .. "/" .. Config_selectedConfigName .. ".txt"
+	local Config_deleteName = Config_selectedConfigName
+	_G.__PHConfirm("Delete \"" .. Config_deleteName .. "\"?", function()
+	local Config_filePath = Config_subFolderPath .. "/" .. Config_deleteName .. ".txt"
 	
 	if delfile then
 		pcall(function() delfile(Config_filePath) end)
@@ -7080,6 +7430,7 @@ btnDelete.MouseButton1Click:Connect(function()
 	dropdownBtn.Text = "Select config..."
 	_G.__PrivateHubConfigState.refreshConfigList()
 	showNotification("Config deleted")
+	end)
 end)
 
 Config_loadConfigByName = function(Config_cName)
@@ -7376,16 +7727,7 @@ if readfile and isfile and isfile(Config_lastConfigPath) then
 end
 
 end
-screenGui.Enabled = true
-if _G.__PrivateHubStartupGuiState.Enabled == true then
-    setGuiOpen(true)
-else
-    mainFrame.Visible = false
-end
-if isPrivateHubMobile() then
-    toggleIconBtn.Size = UDim2.fromOffset(62, 62)
-    toggleIconBtn.Position = UDim2.new(0, 12, 0.5, -31)
-end
+setGuiOpen(_G.__PrivateHubStartupGuiState.Enabled == true)
 playSound(tonumber(_G.__PHStartupSoundBox.Text) or 0)
 
 _G.__PrivateHubGlitchTime = os.clock()
@@ -7549,14 +7891,14 @@ end
 -- Team1/Team2 + 同一Match Workspace の敵だけを対象に、
 -- Heartbeatごとに最大1500 studsまで ShootGun を送る。
 task.spawn(function()
-    while true do
+    while true do repeat
         RunService.Heartbeat:Wait()
 
         if not RageKillEnabled or RageKillMode ~= "GUN" then
             if not RageKillEnabled or RageKillMode == "KNIFE" then
                 centerKillFrame.Visible = false
             end
-            continue
+            break
         end
 
         centerKillFrame.Visible = true
@@ -7566,13 +7908,13 @@ task.spawn(function()
         local myHRP = char and char:FindFirstChild("HumanoidRootPart")
         if not myHRP then
             centerKillLabel.Text = "Rage Kill: Waiting Character..."
-            continue
+            break
         end
 
         local myTeamName = GetPlayerTeam(LocalPlayer):lower()
         if myTeamName ~= "team1" and myTeamName ~= "team2" then
             centerKillLabel.Text = "Rage Kill: Waiting Team..."
-            continue
+            break
         end
 
         if not ShootGunRemote then
@@ -7582,7 +7924,7 @@ task.spawn(function()
 
         if not ShootGunRemote then
             centerKillLabel.Text = "Rage Kill: ShootGun Missing"
-            continue
+            break
         end
 
         local myPos = myHRP.Position
@@ -7630,7 +7972,7 @@ task.spawn(function()
         else
             centerKillLabel.Text = "Rage Kill: No Targets"
         end
-    end
+    until true end
 end)
 
 -- [[ ループ2: Rage Kill KNIFE / AREA KILL ]]
@@ -8109,7 +8451,7 @@ end
 if loadConfigByName then
 	local original_loadConfigByName = loadConfigByName
 	loadConfigByName = function(cName)
-		local filePath = subFolderPath .. "/" .. cName .. ".txt"
+		local filePath = Config_subFolderPath .. "/" .. cName .. ".txt"
 		if readfile and isfile and isfile(filePath) then
 			local success, content = pcall(function() return readfile(filePath) end)
 			if success and content then
@@ -8173,89 +8515,7 @@ end
 end)
 
 end
--- ==========================================================
--- Waist text orbit: each character rotates individually
--- ==========================================================
-do
-    local orbitFolder = Instance.new("Folder")
-    orbitFolder.Name = "PrivateHubBodyTextOrbit"
-    orbitFolder.Parent = workspace
-
-    local orbitItems = {}
-    local orbitText = "PRIVATE HUB"
-    local orbitCount = #orbitText
-    local orbitRadius = 1.65
-    local orbitHeight = 0.55
-    local orbitSpeed = math.rad(75)
-    local orbitAngle = 0
-
-    for i = 1, orbitCount do
-        local anchor = Instance.new("Part")
-        anchor.Name = "BodyLetterAnchor" .. i
-        anchor.Size = Vector3.new(0.1, 0.1, 0.1)
-        anchor.Transparency = 1
-        anchor.Anchored = true
-        anchor.CanCollide = false
-        anchor.CanTouch = false
-        anchor.CanQuery = false
-        anchor.Parent = orbitFolder
-
-        local billboard = Instance.new("BillboardGui")
-        billboard.Name = "BodyLetterBillboard" .. i
-        billboard.Adornee = anchor
-        billboard.Size = UDim2.fromOffset(76, 82)
-        billboard.AlwaysOnTop = true
-        billboard.LightInfluence = 0
-        billboard.MaxDistance = 2500
-        billboard.Parent = anchor
-
-        local label = Instance.new("TextLabel")
-        label.Name = "Letter"
-        label.BackgroundTransparency = 1
-        label.Size = UDim2.fromScale(1, 1)
-        label.Font = Enum.Font.Arcade
-        label.Text = orbitText:sub(i, i)
-        label.TextSize = 42
-        label.TextScaled = false
-        label.TextWrapped = false
-        label.TextStrokeTransparency = 0.08
-        label.TextStrokeColor3 = Color3.fromRGB(10, 10, 12)
-        label.TextColor3 = Color3.fromRGB(255, 255, 255)
-        label.Parent = billboard
-
-        orbitItems[i] = {anchor = anchor, label = label}
-    end
-
-    RunService.RenderStepped:Connect(function(dt)
-        local character = LocalPlayer.Character
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-        local visible = mainFrame and mainFrame.Visible
-
-        if not root or not visible then
-            orbitFolder.Parent = nil
-            return
-        end
-        if orbitFolder.Parent == nil then
-            orbitFolder.Parent = workspace
-        end
-
-        orbitAngle = (orbitAngle + orbitSpeed * dt) % (math.pi * 2)
-        local accent = (_G.__PHTextColorBtn and _G.__PHTextColorBtn.BackgroundColor3)
-            or (_G.__PHAccentColor and _G.__PHAccentColor)
-            or Color3.fromRGB(210, 140, 180)
-
-        for i, item in ipairs(orbitItems) do
-            local angle = orbitAngle + ((i - 1) / orbitCount) * math.pi * 2
-            local offset = Vector3.new(
-                math.cos(angle) * orbitRadius,
-                orbitHeight,
-                math.sin(angle) * orbitRadius
-            )
-            item.anchor.CFrame = CFrame.new(root.Position + offset)
-            -- Each glyph is separate and rotates along its own orbit position.
-            item.label.Rotation = 0
-            item.label.TextColor3 = accent
-            item.label.TextStrokeColor3 = Color3.new(accent.R * 0.16, accent.G * 0.16, accent.B * 0.16)
-        end
-    end)
-end
+-- [PrivateHub] run the overlap fixer last, after every section (incl. the late-built ones) exists
+pcall(function() _G.__PHFixOverlaps(containerArea) end)
+end, function(e) return tostring(e) .. "\n" .. tostring(debug.traceback()) end)
+if not __PH_ok then _G.__PHShowFatal(__PH_err) end
